@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="de-CH">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WG-Verwaltung</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--tx:#1d2330;--mut:#6b7385;--line:#e3e6ec;--acc:#2f6fed;--ok:#1f9d55;--warn:#d97706;--bad:#d93f3f}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--tx)}
+header{background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.wrap{max-width:960px;margin:0 auto;padding:0 14px}
+header h1{font-size:18px;margin:0;padding:12px 0 4px}
+nav{display:flex;gap:4px;overflow-x:auto}
+nav button{border:0;background:none;padding:10px 12px;font:inherit;color:var(--mut);cursor:pointer;border-bottom:3px solid transparent;white-space:nowrap}
+nav button.on{color:var(--acc);border-color:var(--acc);font-weight:600}
+main{padding:16px 0 60px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+.card h2{margin:0 0 10px;font-size:16px}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+.stat{font-size:28px;font-weight:700}
+.mut{color:var(--mut);font-size:13px}
+.row{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+.row .grow{flex:1;min-width:0}
+.row.done .t{text-decoration:line-through;color:var(--mut)}
+input,select,button.btn,textarea{font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--tx)}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--ok);flex:none}
+button.btn{cursor:pointer;background:var(--acc);color:#fff;border-color:var(--acc)}
+button.btn.sec{background:#fff;color:var(--tx);border-color:var(--line)}
+button.x{border:0;background:none;color:var(--mut);cursor:pointer;font-size:18px;padding:2px 6px}
+button.x:hover{color:var(--bad)}
+form.add{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+form.add input[type=text]{flex:1;min-width:140px}
+.tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:99px;background:#eef1f7;color:var(--mut)}
+.tag.ok{background:#e3f6ea;color:var(--ok)}.tag.warn{background:#fdf0dc;color:var(--warn)}.tag.bad{background:#fde6e6;color:var(--bad)}
+.bar{height:8px;background:var(--line);border-radius:9px;overflow:hidden;margin:6px 0}
+.bar i{display:block;height:100%;background:var(--ok)}
+.wk{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.wk b{flex:1;text-align:center}
+.cat{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);margin:14px 0 2px}
+.empty{color:var(--mut);padding:10px 0}
+.late{color:var(--bad)}
+</style>
+</head>
+<body>
+<header><div class="wrap"><h1>🏠 WG-Verwaltung</h1>
+<nav id="nav"></nav></div></header>
+<main class="wrap" id="app"></main>
+
+<script>
+const KEY='wg-verwaltung-v1';
+const uid=()=>Math.random().toString(36).slice(2,9);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const DEFAULT={
+  members:[],
+  aemtli:[
+    {id:uid(),name:'Küche putzen',freq:1},{id:uid(),name:'Bad & WC putzen',freq:1},
+    {id:uid(),name:'Boden saugen/nass reinigen',freq:1},{id:uid(),name:'Kehricht & Recycling',freq:1},
+    {id:uid(),name:'Einkauf Basics (Putzmittel, WC-Papier)',freq:2}
+  ],
+  done:{},      // {weekKey:{aemtliId:true}}
+  override:{},  // {weekKey:{aemtliId:memberId}}
+  shop:[],      // {id,name,qty,cat,who,done}
+  todos:[],     // {id,title,who,due,prio,status:'offen'|'laeuft'|'erledigt',note}
+  rot:0
+};
+let S=load();
+function load(){try{const s=JSON.parse(localStorage.getItem(KEY));if(s)return Object.assign(structuredClone(DEFAULT),s)}catch(e){}return structuredClone(DEFAULT)}
+function save(){localStorage.setItem(KEY,JSON.stringify(S))}
+
+// ---------- Wochen ----------
+function isoWeek(d){const t=new Date(Date.UTC(d.getFullYear(),d.getMonth(),d.getDate()));const n=t.getUTCDay()||7;t.setUTCDate(t.getUTCDate()+4-n);const y=t.getUTCFullYear();const w=Math.ceil(((t-new Date(Date.UTC(y,0,1)))/864e5+1)/7);return{y,w}}
+function monday(d){const x=new Date(d);x.setHours(0,0,0,0);x.setDate(x.getDate()-((x.getDay()+6)%7));return x}
+const wkKey=d=>{const {y,w}=isoWeek(d);return y+'-W'+String(w).padStart(2,'0')};
+const fmt=d=>d.toLocaleDateString('de-CH',{day:'2-digit',month:'2-digit'});
+let viewMon=monday(new Date());
+const weekIndex=m=>Math.floor(m.getTime()/(7*864e5));
+
+function assignee(a,aIdx,mon){
+  const k=wkKey(mon);const ov=S.override[k]?.[a.id];
+  if(ov&&S.members.find(m=>m.id===ov))return S.members.find(m=>m.id===ov);
+  if(!S.members.length)return null;
+  // Rotation: jedes Ämtli ist pro Woche um eine Person versetzt
+  return S.members[((weekIndex(mon)+aIdx+S.rot)%S.members.length+S.members.length)%S.members.length];
+}
+// Ämtli mit freq 2 sind nur in geraden Wochen fällig, usw.
+const dueIn=(a,mon)=>weekIndex(mon)%(a.freq||1)===0;
+const memberName=id=>S.members.find(m=>m.id===id)?.name||'–';
+const memberOpts=(sel,empty='– niemand –')=>`<option value="">${empty}</option>`+S.members.map(m=>`<option value="${m.id}" ${m.id===sel?'selected':''}>${esc(m.name)}</option>`).join('');
+
+function weekStats(mon){
+  const k=wkKey(mon);
+  const list=S.aemtli.filter(a=>dueIn(a,mon));
+  const dn=list.filter(a=>S.done[k]?.[a.id]).length;
+  return{total:list.length,done:dn,open:list.length-dn};
+}
+
+// ---------- Views ----------
+const TABS=[['home','Übersicht'],['aemtli','Ämtliplan'],['shop','Einkauf'],['todo','Aufgaben & Bedarf'],['wg','WG & Daten']];
+let tab='home';
+function render(){
+  document.getElementById('nav').innerHTML=TABS.map(([k,l])=>`<button class="${k===tab?'on':''}" data-tab="${k}">${l}</button>`).join('');
+  document.getElementById('app').innerHTML=({home:vHome,aemtli:vAemtli,shop:vShop,todo:vTodo,wg:vWg})[tab]();
+}
+document.getElementById('nav').onclick=e=>{const t=e.target.dataset.tab;if(t){tab=t;render()}};
+
+function vHome(){
+  const cur=monday(new Date()),k=wkKey(cur),st=weekStats(cur);
+  const pct=st.total?Math.round(st.done/st.total*100):0;
+  const shopOpen=S.shop.filter(i=>!i.done);
+  const open=S.todos.filter(t=>t.status!=='erledigt');
+  const today=new Date().toISOString().slice(0,10);
+  const late=open.filter(t=>t.due&&t.due<today);
+  const mine=S.aemtli.map((a,i)=>({a,i})).filter(x=>dueIn(x.a,cur)&&!S.done[k]?.[x.a.id]);
+  return `
+  ${!S.members.length?`<div class="card"><b>Los geht's:</b> Trag zuerst unter «WG &amp; Daten» die Mitbewohner:innen ein, dann verteilt sich der Ämtliplan automatisch.</div>`:''}
+  <div class="grid">
+    <div class="card"><h2>Ämtli diese Woche</h2><div class="stat">${st.done}/${st.total}</div>
+      <div class="bar"><i style="width:${pct}%"></i></div><div class="mut">KW ${isoWeek(cur).w} · ${st.open} offen</div></div>
+    <div class="card"><h2>Einkaufsliste</h2><div class="stat">${shopOpen.length}</div><div class="mut">Artikel zu besorgen</div></div>
+    <div class="card"><h2>Offene Aufgaben</h2><div class="stat">${open.length}</div><div class="mut ${late.length?'late':''}">${late.length?late.length+' überfällig':'nichts überfällig'}</div></div>
+  </div>
+  <div class="card"><h2>Noch offen diese Woche</h2>
+  ${mine.length?mine.map(({a,i})=>`<div class="row"><input type="checkbox" data-act="doneA" data-id="${a.id}" data-wk="${k}"><span class="grow t">${esc(a.name)}</span><span class="tag">${esc(assignee(a,i,cur)?.name||'nicht zugeteilt')}</span></div>`).join(''):'<div class="empty">Alles erledigt 🎉</div>'}
+  </div>
+  <div class="card"><h2>Als Nächstes</h2>
+  ${open.length?[...open].sort((a,b)=>(a.due||'9')<(b.due||'9')?-1:1).slice(0,5).map(t=>`<div class="row"><span class="grow">${esc(t.title)}</span><span class="tag ${t.due&&t.due<today?'bad':''}">${t.due?new Date(t.due).toLocaleDateString('de-CH'):'ohne Termin'}</span><span class="tag">${esc(memberName(t.who))}</span></div>`).join(''):'<div class="empty">Keine offenen Aufgaben.</div>'}
+  </div>`;
+}
+
+function vAemtli(){
+  const k=wkKey(viewMon),end=new Date(viewMon);end.setDate(end.getDate()+6);
+  const st=weekStats(viewMon),pct=st.total?Math.round(st.done/st.total*100):0;
+  const isCur=wkKey(monday(new Date()))===k;
+  const rows=S.aemtli.map((a,i)=>({a,i}));
+  return `
+  <div class="card">
+    <div class="wk"><button class="btn sec" data-act="wk" data-d="-1">‹</button>
+      <b>KW ${isoWeek(viewMon).w} · ${fmt(viewMon)}–${fmt(end)}${isCur?' (diese Woche)':''}</b>
+      <button class="btn sec" data-act="wk" data-d="1">›</button>
+      ${isCur?'':'<button class="btn sec" data-act="wk" data-d="0">Heute</button>'}</div>
+    <div class="bar"><i style="width:${pct}%"></i></div><div class="mut">${st.done} von ${st.total} erledigt · ${st.open} offen</div>
+    <div style="margin-top:8px">
+    ${rows.map(({a,i})=>{
+      if(!dueIn(a,viewMon))return `<div class="row"><span class="grow mut">${esc(a.name)} – diese Woche nicht fällig</span></div>`;
+      const d=!!S.done[k]?.[a.id],as=assignee(a,i,viewMon);
+      return `<div class="row ${d?'done':''}"><input type="checkbox" ${d?'checked':''} data-act="doneA" data-id="${a.id}" data-wk="${k}">
+        <span class="grow t">${esc(a.name)}</span>
+        <select data-act="ovr" data-id="${a.id}" data-wk="${k}">${memberOpts(as?.id,'nicht zugeteilt')}</select></div>`}).join('')||'<div class="empty">Noch keine Ämtli.</div>'}
+    </div>
+  </div>
+  <div class="card"><h2>Ämtli verwalten</h2>
+    ${S.aemtli.map(a=>`<div class="row"><span class="grow">${esc(a.name)}</span>
+      <select data-act="freq" data-id="${a.id}">${[[1,'jede Woche'],[2,'alle 2 Wochen'],[4,'alle 4 Wochen']].map(([v,l])=>`<option value="${v}" ${a.freq==v?'selected':''}>${l}</option>`).join('')}</select>
+      <button class="x" data-act="delA" data-id="${a.id}" title="Löschen">×</button></div>`).join('')}
+    <form class="add" data-form="aemtli"><input type="text" name="name" placeholder="Neues Ämtli …" required>
+      <select name="freq"><option value="1">jede Woche</option><option value="2">alle 2 Wochen</option><option value="4">alle 4 Wochen</option></select>
+      <button class="btn">Hinzufügen</button></form>
+    <div class="mut" style="margin-top:8px">Die Zuteilung rotiert wöchentlich automatisch. Pro Woche kannst du sie oben manuell ändern.</div>
+  </div>`;
+}
+
+const CATS=['Lebensmittel','Getränke','Haushalt & Putzen','Hygiene','Sonstiges'];
+function vShop(){
+  const open=S.shop.filter(i=>!i.done),done=S.shop.filter(i=>i.done);
+  const item=i=>`<div class="row ${i.done?'done':''}"><input type="checkbox" ${i.done?'checked':''} data-act="doneS" data-id="${i.id}">
+    <span class="grow t">${esc(i.name)}${i.qty?` <span class="mut">· ${esc(i.qty)}</span>`:''}</span>
+    ${i.who?`<span class="tag">${esc(memberName(i.who))}</span>`:''}<button class="x" data-act="delS" data-id="${i.id}">×</button></div>`;
+  const byCat=CATS.map(c=>[c,open.filter(i=>i.cat===c)]).filter(x=>x[1].length);
+  return `<div class="card"><h2>Einkaufsliste <span class="mut">(${open.length} offen)</span></h2>
+    <form class="add" data-form="shop"><input type="text" name="name" placeholder="Artikel …" required>
+      <input type="text" name="qty" placeholder="Menge" style="max-width:90px;flex:none">
+      <select name="cat">${CATS.map(c=>`<option>${c}</option>`).join('')}</select>
+      <select name="who">${memberOpts('','Wer kauft?')}</select><button class="btn">+</button></form>
+    ${byCat.map(([c,l])=>`<div class="cat">${c}</div>${l.map(item).join('')}`).join('')||'<div class="empty">Nichts zu kaufen.</div>'}
+  </div>
+  ${done.length?`<div class="card"><h2>Gekauft</h2>${done.map(item).join('')}
+    <div style="margin-top:10px;display:flex;gap:6px"><button class="btn sec" data-act="clearS">Gekaufte entfernen</button>
+    <button class="btn sec" data-act="reopenS">Alle wieder auf die Liste</button></div></div>`:''}`;
+}
+
+const ST={offen:['Offen','warn'],laeuft:['In Arbeit',''],erledigt:['Erledigt','ok']};
+function vTodo(){
+  const today=new Date().toISOString().slice(0,10);
+  const grp=s=>S.todos.filter(t=>t.status===s);
+  const item=t=>`<div class="row ${t.status==='erledigt'?'done':''}"><div class="grow"><div class="t">${esc(t.title)} ${t.prio?'<span class="tag bad">dringend</span>':''}</div>
+    <div class="mut">${t.due?'bis '+new Date(t.due).toLocaleDateString('de-CH')+' · ':''}${esc(memberName(t.who))}${t.note?' · '+esc(t.note):''}</div></div>
+    <select data-act="status" data-id="${t.id}">${Object.entries(ST).map(([k,[l]])=>`<option value="${k}" ${t.status===k?'selected':''}>${l}</option>`).join('')}</select>
+    <button class="x" data-act="delT" data-id="${t.id}">×</button></div>`;
+  return `<div class="card"><h2>Neue Aufgabe / Anschaffung</h2>
+    <form class="add" data-form="todo"><input type="text" name="title" placeholder="z. B. Neuer Staubsauger, Glühbirne Flur, Mietzins überweisen …" required>
+      <input type="text" name="note" placeholder="Notiz / was es braucht">
+      <select name="who">${memberOpts('','Zuständig?')}</select><input type="date" name="due">
+      <label class="mut" style="align-self:center"><input type="checkbox" name="prio"> dringend</label><button class="btn">Hinzufügen</button></form></div>
+  ${['offen','laeuft','erledigt'].map(s=>`<div class="card"><h2>${ST[s][0]} <span class="mut">(${grp(s).length})</span></h2>
+    ${grp(s).length?[...grp(s)].sort((a,b)=>(a.due||'9')<(b.due||'9')?-1:1).map(item).join(''):'<div class="empty">–</div>'}</div>`).join('')}`;
+}
+
+function vWg(){
+  return `<div class="card"><h2>Mitbewohner:innen</h2>
+    ${S.members.map(m=>`<div class="row"><span class="grow">${esc(m.name)}</span><button class="x" data-act="delM" data-id="${m.id}">×</button></div>`).join('')||'<div class="empty">Noch niemand eingetragen.</div>'}
+    <form class="add" data-form="member"><input type="text" name="name" placeholder="Name" required><button class="btn">Hinzufügen</button></form>
+    <div style="margin-top:10px"><button class="btn sec" data-act="rot">Rotation um 1 verschieben</button></div></div>
+  <div class="card"><h2>Daten</h2>
+    <div class="mut" style="margin-bottom:8px">Die Daten liegen nur in diesem Browser. Für die ganze WG: Export machen und die Datei teilen, andere importieren sie.</div>
+    <button class="btn sec" data-act="exp">Export (JSON)</button>
+    <label class="btn sec" style="display:inline-block;cursor:pointer;padding:7px 9px;border-radius:7px">Import<input type="file" accept=".json" id="imp" hidden></label>
+    <button class="btn sec" data-act="newWeek" title="Erledigt-Haken aller Wochen löschen">Ämtli-Verlauf zurücksetzen</button></div>`;
+}
+
+// ---------- Aktionen ----------
+const $=(arr,id)=>arr.find(x=>x.id===id);
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-act]');if(!b||b.tagName==='SELECT'||b.type==='checkbox')return;
+  const a=b.dataset.act,id=b.dataset.id;
+  if(a==='wk'){const d=+b.dataset.d;if(!d)viewMon=monday(new Date());else viewMon=new Date(viewMon.getTime()+d*7*864e5+(d>0?36e5*3:-36e5*3)),viewMon=monday(viewMon)}
+  else if(a==='delA'){if(!confirm('Ämtli löschen?'))return;S.aemtli=S.aemtli.filter(x=>x.id!==id)}
+  else if(a==='delS')S.shop=S.shop.filter(x=>x.id!==id);
+  else if(a==='clearS')S.shop=S.shop.filter(x=>!x.done);
+  else if(a==='reopenS')S.shop.forEach(x=>x.done=false);
+  else if(a==='delT')S.todos=S.todos.filter(x=>x.id!==id);
+  else if(a==='delM'){if(!confirm('Person entfernen?'))return;S.members=S.members.filter(x=>x.id!==id)}
+  else if(a==='rot')S.rot++;
+  else if(a==='newWeek'){if(!confirm('Alle Erledigt-Haken löschen?'))return;S.done={};S.override={}}
+  else if(a==='exp'){const l=document.createElement('a');l.href=URL.createObjectURL(new Blob([JSON.stringify(S,null,1)],{type:'application/json'}));l.download='wg-daten-'+new Date().toISOString().slice(0,10)+'.json';l.click();return}
+  else return;
+  save();render();
+});
+document.addEventListener('change',e=>{
+  const t=e.target;
+  if(t.id==='imp'){const f=t.files[0];if(!f)return;f.text().then(x=>{try{S=Object.assign(structuredClone(DEFAULT),JSON.parse(x));save();render()}catch{alert('Datei ungültig')}});return}
+  const a=t.dataset.act;if(!a)return;const id=t.dataset.id;
+  if(a==='doneA'){(S.done[t.dataset.wk]??={})[id]=t.checked}
+  else if(a==='ovr'){(S.override[t.dataset.wk]??={})[id]=t.value}
+  else if(a==='freq')$(S.aemtli,id).freq=+t.value;
+  else if(a==='doneS')$(S.shop,id).done=t.checked;
+  else if(a==='status')$(S.todos,id).status=t.value;
+  save();render();
+});
+document.addEventListener('submit',e=>{
+  const f=e.target.closest('form[data-form]');if(!f)return;e.preventDefault();
+  const d=Object.fromEntries(new FormData(f)),k=f.dataset.form;
+  if(k==='aemtli')S.aemtli.push({id:uid(),name:d.name.trim(),freq:+d.freq});
+  if(k==='shop')S.shop.push({id:uid(),name:d.name.trim(),qty:d.qty.trim(),cat:d.cat,who:d.who,done:false});
+  if(k==='todo')S.todos.push({id:uid(),title:d.title.trim(),note:d.note.trim(),who:d.who,due:d.due,prio:!!d.prio,status:'offen'});
+  if(k==='member')S.members.push({id:uid(),name:d.name.trim()});
+  save();render();
+});
+render();
+</script>
+</body>
+</html>
